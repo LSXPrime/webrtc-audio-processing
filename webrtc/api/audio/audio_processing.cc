@@ -11,6 +11,7 @@
 #include "api/audio/audio_processing.h"
 #include <string>
 
+#include "modules/audio_processing/aec3/echo_canceller3.h"
 #include "rtc_base/checks.h"
 #include "rtc_base/strings/string_builder.h"
 
@@ -214,11 +215,141 @@ std::string AudioProcessing::Config::ToString() const {
 //                      C-API IMPLEMENTATION                                 //
 // ========================================================================= //
 
+namespace {
+// AudioProcessingBuilder only accepts a tuned EchoCanceller3Config through an
+// EchoControlFactory, so the config has to be carried by one of these.
+class ConfiguredEchoControlFactory : public webrtc::EchoControlFactory {
+public:
+    explicit ConfiguredEchoControlFactory(const webrtc::EchoCanceller3Config& config)
+        : config_(config) {}
+
+    std::unique_ptr<webrtc::EchoControl> Create(int sample_rate_hz,
+                                                int num_render_channels,
+                                                int num_capture_channels) override {
+        return std::make_unique<webrtc::EchoCanceller3>(
+            config_,
+            std::nullopt,
+            sample_rate_hz,
+            static_cast<size_t>(num_render_channels),
+            static_cast<size_t>(num_capture_channels));
+    }
+
+private:
+    webrtc::EchoCanceller3Config config_;
+};
+} // namespace
+
 // Creation and destruction
 webrtc_apm* webrtc_apm_create() {
     const auto apm = new webrtc_apm();
     apm->apm = webrtc::AudioProcessingBuilder().Create();
     return apm;
+}
+
+webrtc_apm* webrtc_apm_create_with_aec3_config(const webrtc_aec3_config* config) {
+    const auto apm = new webrtc_apm();
+    if (config) {
+        apm->apm = webrtc::AudioProcessingBuilder()
+            .SetEchoControlFactory(std::make_unique<ConfiguredEchoControlFactory>(config->config))
+            .Create();
+    } else {
+        apm->apm = webrtc::AudioProcessingBuilder().Create();
+    }
+    return apm;
+}
+
+// AEC3 configuration
+webrtc_aec3_config* webrtc_apm_aec3_config_create() {
+    return new webrtc_aec3_config();
+}
+
+void webrtc_apm_aec3_config_destroy(const webrtc_aec3_config* config) {
+    delete config;
+}
+
+void webrtc_apm_aec3_config_set_filter(webrtc_aec3_config* config,
+                                       size_t refined_length_blocks,
+                                       size_t coarse_length_blocks,
+                                       size_t refined_initial_length_blocks,
+                                       size_t coarse_initial_length_blocks) {
+    if (!config) {
+        return;
+    }
+    config->config.filter.refined.length_blocks = refined_length_blocks;
+    config->config.filter.coarse.length_blocks = coarse_length_blocks;
+    config->config.filter.refined_initial.length_blocks = refined_initial_length_blocks;
+    config->config.filter.coarse_initial.length_blocks = coarse_initial_length_blocks;
+}
+
+void webrtc_apm_aec3_config_set_delay(webrtc_aec3_config* config,
+                                      size_t default_delay,
+                                      size_t num_filters,
+                                      size_t delay_headroom_samples,
+                                      int use_external_delay_estimator) {
+    if (!config) {
+        return;
+    }
+    config->config.delay.default_delay = default_delay;
+    config->config.delay.num_filters = num_filters;
+    config->config.delay.delay_headroom_samples = delay_headroom_samples;
+    config->config.delay.use_external_delay_estimator = use_external_delay_estimator != 0;
+}
+
+void webrtc_apm_aec3_config_set_echo_path(webrtc_aec3_config* config,
+                                          float default_len,
+                                          float nearend_len,
+                                          int has_clock_drift) {
+    if (!config) {
+        return;
+    }
+    config->config.ep_strength.default_len = default_len;
+    config->config.ep_strength.nearend_len = nearend_len;
+    config->config.echo_removal_control.has_clock_drift = has_clock_drift != 0;
+}
+
+void webrtc_apm_aec3_config_set_nearend_suppressor(webrtc_aec3_config* config,
+                                                   float mask_lf_enr_transparent,
+                                                   float mask_lf_enr_suppress,
+                                                   float mask_lf_emr_transparent,
+                                                   float mask_hf_enr_transparent,
+                                                   float mask_hf_enr_suppress,
+                                                   float mask_hf_emr_transparent,
+                                                   float max_inc_factor,
+                                                   float max_dec_factor_lf) {
+    if (!config) {
+        return;
+    }
+    config->config.suppressor.nearend_tuning = webrtc::EchoCanceller3Config::Suppressor::Tuning(
+        webrtc::EchoCanceller3Config::Suppressor::MaskingThresholds(
+            mask_lf_enr_transparent, mask_lf_enr_suppress, mask_lf_emr_transparent),
+        webrtc::EchoCanceller3Config::Suppressor::MaskingThresholds(
+            mask_hf_enr_transparent, mask_hf_enr_suppress, mask_hf_emr_transparent),
+        max_inc_factor,
+        max_dec_factor_lf);
+}
+
+void webrtc_apm_aec3_config_set_dominant_nearend(webrtc_aec3_config* config,
+                                                 float enr_threshold,
+                                                 float enr_exit_threshold,
+                                                 float snr_threshold,
+                                                 int hold_duration,
+                                                 int trigger_threshold) {
+    if (!config) {
+        return;
+    }
+    auto& detection = config->config.suppressor.dominant_nearend_detection;
+    detection.enr_threshold = enr_threshold;
+    detection.enr_exit_threshold = enr_exit_threshold;
+    detection.snr_threshold = snr_threshold;
+    detection.hold_duration = hold_duration;
+    detection.trigger_threshold = trigger_threshold;
+}
+
+int webrtc_apm_aec3_config_validate(webrtc_aec3_config* config) {
+    if (!config) {
+        return 0;
+    }
+    return webrtc::EchoCanceller3Config::Validate(&config->config) ? 1 : 0;
 }
 
 void webrtc_apm_destroy(const webrtc_apm* apm) {

@@ -37,11 +37,14 @@ foreach h : api_headers
 endforeach
 
 
+# The C shim in audio/audio_processing.cc constructs EchoCanceller3 directly so callers
+# can supply a tuned EchoCanceller3Config, which pulls in the aec3 headers and with them
+# apm_data_dumper.h - hence the same flag modules/audio_processing sets for its targets.
 libapi = static_library('libapi',
     api_sources,
     dependencies: common_deps,
     include_directories: webrtc_inc,
-    cpp_args : common_cxxflags
+    cpp_args : common_cxxflags + ['-DWEBRTC_APM_DEBUG_DUMP=0']
 )
 
 api_dep = declare_dependency(

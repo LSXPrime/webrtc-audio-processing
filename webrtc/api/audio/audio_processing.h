@@ -33,6 +33,7 @@
 #include "absl/strings/string_view.h"
 #include "api/array_view.h"
 #include "api/audio/audio_processing_statistics.h"
+#include "api/audio/echo_canceller3_config.h"
 #include "api/audio/echo_control.h"
 #include "api/ref_count.h"
 #include "api/scoped_refptr.h"
@@ -1080,6 +1081,70 @@ RTC_EXPORT void webrtc_apm_detach_aec_dump(const webrtc_apm* apm);
 // Frame size calculation
 RTC_EXPORT size_t webrtc_apm_get_frame_size(int sample_rate_hz);
 
+// AEC3 configuration
+//
+// webrtc_apm_config_set_echo_canceller only exposes on/off plus mobile mode; everything
+// that governs how AEC3 actually behaves lives in EchoCanceller3Config, which the APM
+// otherwise default-constructs and never surfaces. These entry points build such a
+// config and hand it to an EchoControlFactory, so a caller can tune the canceller
+// without rebuilding this library.
+//
+// Create the config, apply the setters you need, then pass it to
+// webrtc_apm_create_with_aec3_config. The config is copied, so it can be destroyed
+// immediately afterwards.
+typedef struct webrtc_aec3_config webrtc_aec3_config;
+
+RTC_EXPORT webrtc_aec3_config* webrtc_apm_aec3_config_create(void);
+RTC_EXPORT void webrtc_apm_aec3_config_destroy(const webrtc_aec3_config* config);
+
+// Length of the adaptive linear filter, in 4 ms blocks. The default of 13 models only
+// 52 ms of impulse response, which is short for a room with a long reverb tail.
+RTC_EXPORT void webrtc_apm_aec3_config_set_filter(webrtc_aec3_config* config,
+                                                  size_t refined_length_blocks,
+                                                  size_t coarse_length_blocks,
+                                                  size_t refined_initial_length_blocks,
+                                                  size_t coarse_initial_length_blocks);
+
+// delay_headroom_samples is divided by the 64-sample block size internally, so anything
+// below 64 yields zero blocks of headroom.
+RTC_EXPORT void webrtc_apm_aec3_config_set_delay(webrtc_aec3_config* config,
+                                                 size_t default_delay,
+                                                 size_t num_filters,
+                                                 size_t delay_headroom_samples,
+                                                 int use_external_delay_estimator);
+
+// A negative default_len switches on adaptive reverb-decay estimation; the positive
+// default freezes the decay at that value for the lifetime of the canceller.
+RTC_EXPORT void webrtc_apm_aec3_config_set_echo_path(webrtc_aec3_config* config,
+                                                     float default_len,
+                                                     float nearend_len,
+                                                     int has_clock_drift);
+
+// Masking thresholds applied while near-end speech is detected - this is what governs
+// how much the residual suppressor attenuates the near-end talker during double-talk.
+RTC_EXPORT void webrtc_apm_aec3_config_set_nearend_suppressor(webrtc_aec3_config* config,
+                                                              float mask_lf_enr_transparent,
+                                                              float mask_lf_enr_suppress,
+                                                              float mask_lf_emr_transparent,
+                                                              float mask_hf_enr_transparent,
+                                                              float mask_hf_enr_suppress,
+                                                              float mask_hf_emr_transparent,
+                                                              float max_inc_factor,
+                                                              float max_dec_factor_lf);
+
+RTC_EXPORT void webrtc_apm_aec3_config_set_dominant_nearend(webrtc_aec3_config* config,
+                                                            float enr_threshold,
+                                                            float enr_exit_threshold,
+                                                            float snr_threshold,
+                                                            int hold_duration,
+                                                            int trigger_threshold);
+
+// Clamps the config into supported ranges. Returns 1 if nothing had to be changed.
+RTC_EXPORT int webrtc_apm_aec3_config_validate(webrtc_aec3_config* config);
+
+// Passing null falls back to the default AEC3 config, i.e. behaves like webrtc_apm_create.
+RTC_EXPORT webrtc_apm* webrtc_apm_create_with_aec3_config(const webrtc_aec3_config* config);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif
@@ -1096,6 +1161,9 @@ struct webrtc_stream_config {
 };
 struct webrtc_processing_config {
     webrtc::ProcessingConfig config;
+};
+struct webrtc_aec3_config {
+    webrtc::EchoCanceller3Config config;
 };
 
 #endif  // API_AUDIO_AUDIO_PROCESSING_H_
